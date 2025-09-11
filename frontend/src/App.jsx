@@ -718,19 +718,35 @@ function App() {
   };
 
   const createRoom = () => {
-    if (socket) {
-      socket.emit('createRoom');
-      setMessage('🚀 Creando sala...');
+    if (!isLoggedIn) {
+      setMessage('❌ Debes iniciar sesión primero para crear una sala');
+      return;
     }
+    if (!socket) {
+      setMessage('❌ No hay conexión con el servidor. Intenta recargar la página.');
+      return;
+    }
+    socket.emit('createRoom');
+    setMessage('🚀 Creando sala...');
   };
 
   const joinRoom = () => {
+    if (!isLoggedIn) {
+      setMessage('❌ Debes iniciar sesión primero para unirte a una sala');
+      return;
+    }
+    if (!socket) {
+      setMessage('❌ No hay conexión con el servidor. Intenta recargar la página.');
+      return;
+    }
     const roomCode = prompt('🔗 Ingresa el código de la sala:');
-    if (roomCode && socket) {
-      socket.emit('joinRoom', roomCode.toUpperCase());
-      setRoomId(roomCode.toUpperCase());
+    if (roomCode && roomCode.trim()) {
+      socket.emit('joinRoom', roomCode.toUpperCase().trim());
+      setRoomId(roomCode.toUpperCase().trim());
       setCurrentView('online');
       setMessage('🤝 Uniéndose a la sala...');
+    } else {
+      setMessage('❌ Código de sala inválido');
     }
   };
 
