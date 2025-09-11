@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ajedrez Online - Demo</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .chess-piece {
+            font-size: 2.5rem;
+            cursor: pointer;
+            user-select: none;
+        }
+        .chess-square {
+            width: 64px;
+            height: 64px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .light-square {
+            background-color: #f0d9b5;
+        }
+        .dark-square {
+            background-color: #b58863;
+        }
+        .selected {
+            box-shadow: 0 0 0 3px #3b82f6;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-blue-900 to-purple-900 min-h-screen">
+    <div id="app">
+        <!-- Login Screen -->
+        <div id="loginScreen" class="min-h-screen flex items-center justify-center">
+            <div class="bg-white p-8 rounded-lg shadow-xl max-w-md w-full mx-4">
+                <h1 class="text-3xl font-bold text-center mb-6 text-gray-800">
+                    ♟️ Ajedrez Online
+                </h1>
+                <div class="space-y-4">
+                    <input
+                        type="text"
+                        id="usernameInput"
+                        placeholder="Ingresa tu nombre de usuario"
+                        class="w-full p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button
+                        onclick="login()"
+                        class="w-full bg-blue-600 text-white p-3 rounded-lg hover:bg-blue-700 transition duration-200"
+                    >
+                        Iniciar Sesión
+                    </button>
+                </div>
+                <div class="mt-6 p-4 bg-yellow-50 rounded-lg">
+                    <p class="text-sm text-yellow-800">
+                        <strong>Demo Version:</strong> Esta es una versión de demostración del tablero. 
+                        Para la funcionalidad completa (juego online, torneos), necesitas ejecutar el proyecto completo con Node.js.
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Game Screen -->
+        <div id="gameScreen" class="hidden min-h-screen">
+            <nav class="bg-white shadow-lg">
+                <div class="max-w-7xl mx-auto px-4">
+                    <div class="flex justify-between items-center py-4">
+                        <h1 class="text-2xl font-bold text-gray-800">♟️ Ajedrez Online</h1>
+                        <div class="flex items-center space-x-4">
+                            <span class="text-gray-600">Bienvenido, <span id="username"></span></span>
+                            <button onclick="logout()" class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700">
+                                Cerrar Sesión
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </nav>
+
+            <div class="max-w-7xl mx-auto px-4 py-8">
+                <div id="menuView" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                    <div onclick="showGame()" class="bg-white p-6 rounded-lg shadow-md hover:shadow-lg cursor-pointer transition duration-200">
+                        <h3 class="text-xl font-semibold mb-2">🎮 Juego Demo</h3>
+                        <p class="text-gray-600">Tablero de ajedrez interactivo</p>
+                    </div>
+                    
+                    <div class="bg-gray-100 p-6 rounded-lg shadow-md opacity-50">
+                        <h3 class="text-xl font-semibold mb-2">🌐 Juego Online</h3>
+                        <p class="text-gray-600">Requiere servidor Node.js</p>
+                    </div>
+                    
+                    <div class="bg-gray-100 p-6 rounded-lg shadow-md opacity-50">
+                        <h3 class="text-xl font-semibold mb-2">🏆 Torneos</h3>
+                        <p class="text-gray-600">Requiere servidor Node.js</p>
+                    </div>
+                    
+                    <div class="bg-gray-100 p-6 rounded-lg shadow-md opacity-50">
+                        <h3 class="text-xl font-semibold mb-2">👥 Usuarios</h3>
+                        <p class="text-gray-600">Requiere servidor Node.js</p>
+                    </div>
+                </div>
+
+                <div id="gameView" class="hidden">
+                    <div class="flex flex-col items-center space-y-6">
+                        <div class="bg-white p-6 rounded-lg shadow-lg">
+                            <div class="flex justify-between items-center mb-4">
+                                <h2 class="text-2xl font-bold">Tablero Demo</h2>
+                                <div class="text-right">
+                                    <p class="text-sm text-gray-600">Turno: <span id="currentTurn">Blancas</span></p>
+                                </div>
+                            </div>
+                            
+                            <div id="chessBoard" class="grid grid-cols-8 border-2 border-gray-800 inline-block">
+                                <!-- Chess board will be generated here -->
+                            </div>
+                            
+                            <div class="mt-4 flex justify-center space-x-4">
+                                <button onclick="resetBoard()" class="bg-gray-600 text-white px-4 py-2 rounded hover:bg-gray-700">
+                                    Reiniciar
+                                </button>
+                                <button onclick="showMenu()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">
+                                    Volver al Menú
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Chess pieces in Unicode
+        const pieces = {
+            'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚', 'p': '♟',
+            'R': '♖', 'N': '♘', 'B': '♗', 'Q': '♕', 'K': '♔', 'P': '♙'
+        };
+
+        // Initial chess board position
+        let board = [
+            ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'],
+            ['p', 'p', 'p', 'p', 'p', 'p', 'p', 'p'],
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'],
+            ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R']
+        ];
+
+        let selectedSquare = null;
+        let currentPlayer = 'white';
+
+        function login() {
+            const username = document.getElementById('usernameInput').value.trim();
+            if (!username) {
+                alert('Por favor ingresa un nombre de usuario');
+                return;
+            }
+            
+            document.getElementById('username').textContent = username;
+            document.getElementById('loginScreen').classList.add('hidden');
+            document.getElementById('gameScreen').classList.remove('hidden');
+        }
+
+        function logout() {
+            document.getElementById('loginScreen').classList.remove('hidden');
+            document.getElementById('gameScreen').classList.add('hidden');
+            document.getElementById('usernameInput').value = '';
+            showMenu();
+        }
+
+        function showMenu() {
+            document.getElementById('menuView').classList.remove('hidden');
+            document.getElementById('gameView').classList.add('hidden');
+        }
+
+        function showGame() {
+            document.getElementById('menuView').classList.add('hidden');
+            document.getElementById('gameView').classList.remove('hidden');
+            renderBoard();
+        }
+
+        function renderBoard() {
+            const boardElement = document.getElementById('chessBoard');
+            boardElement.innerHTML = '';
+
+            for (let row = 0; row < 8; row++) {
+                for (let col = 0; col < 8; col++) {
+                    const square = document.createElement('div');
+                    square.className = `chess-square ${(row + col) % 2 === 0 ? 'light-square' : 'dark-square'}`;
+                    square.dataset.row = row;
+                    square.dataset.col = col;
+                    
+                    const piece = board[row][col];
+                    if (piece) {
+                        square.innerHTML = `<span class="chess-piece">${pieces[piece]}</span>`;
+                    }
+                    
+                    square.addEventListener('click', () => handleSquareClick(row, col));
+                    boardElement.appendChild(square);
+                }
+            }
+        }
+
+        function handleSquareClick(row, col) {
+            const square = `${row}-${col}`;
+            
+            if (selectedSquare) {
+                // Try to make a move
+                const [fromRow, fromCol] = selectedSquare.split('-').map(Number);
+                
+                if (fromRow === row && fromCol === col) {
+                    // Deselect the same square
+                    selectedSquare = null;
+                    renderBoard();
+                    return;
+                }
+                
+                // Simple move validation (just check if there's a piece to move)
+                const piece = board[fromRow][fromCol];
+                if (piece) {
+                    // Check if it's the right player's turn
+                    const isWhitePiece = piece === piece.toUpperCase();
+                    const isWhiteTurn = currentPlayer === 'white';
+                    
+                    if (isWhitePiece === isWhiteTurn) {
+                        // Make the move
+                        board[row][col] = board[fromRow][fromCol];
+                        board[fromRow][fromCol] = null;
+                        
+                        // Switch turns
+                        currentPlayer = currentPlayer === 'white' ? 'black' : 'white';
+                        document.getElementById('currentTurn').textContent = 
+                            currentPlayer === 'white' ? 'Blancas' : 'Negras';
+                    }
+                }
+                
+                selectedSquare = null;
+                renderBoard();
+            } else {
+                // Select a piece
+                const piece = board[row][col];
+                if (piece) {
+                    const isWhitePiece = piece === piece.toUpperCase();
+                    const isWhiteTurn = currentPlayer === 'white';
+                    
+                    if (isWhitePiece === isWhiteTurn) {
+                        selectedSquare = square;
+                        renderBoard();
+                        
+                        // Highlight selected square
+                        const squareElement = document.querySelector(`[data-row="${row}"][data-col="${col}"]`);
+                        squareElement.classList.add('selected');
+                    }
+                }
+            }
+        }
+
+        function resetBoard() {
+            board = [
+                ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'],
+                ['p', 'p', 'p', 'p', 'p', 'p', 'p', 'p'],
+                [null, null, null, null, null, null, null, null],
+                [null, null, null, null, null, null, null, null],
+                [null, null, null, null, null, null, null, null],
+                [null, null, null, null, null, null, null, null],
+                ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'],
+                ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R']
+            ];
+            selectedSquare = null;
+            currentPlayer = 'white';
+            document.getElementById('currentTurn').textContent = 'Blancas';
+            renderBoard();
+        }
+
+        // Initialize the board when page loads
+        document.addEventListener('DOMContentLoaded', function() {
+            renderBoard();
+        });
+    </script>
+</body>
+</html>
