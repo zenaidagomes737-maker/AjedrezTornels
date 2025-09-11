@@ -1,8 +1,8 @@
 run = "cd backend && npm install && npm start"
-modules = ["web", "nix"]
+modules = ["nodejs-20"]
 
 [nix]
-channel = "stable-25_05"
+channel = "stable-24_05"
 
 [deployment]
 run = ["sh", "-c", "cd backend && npm install && npm start"]
