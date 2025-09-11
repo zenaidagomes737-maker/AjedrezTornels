@@ -1,0 +1,22 @@
+{
+  "name": "ajedrez-backend",
+  "version": "1.0.0",
+  "description": "Backend para juego de ajedrez online",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "socket.io": "^4.7.2",
+    "cors": "^2.8.5"
+  },
+  "keywords": [
+    "chess",
+    "socket.io",
+    "express"
+  ],
+  "author": "",
+  "license": "MIT"
+}
