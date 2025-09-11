@@ -10,6 +10,21 @@ function App() {
   const [socket, setSocket] = useState(null);
   const [username, setUsername] = useState('');
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [user, setUser] = useState(null);
+  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
+  const [showRegister, setShowRegister] = useState(false);
+  const [showLogin, setShowLogin] = useState(false);
+  const [registerData, setRegisterData] = useState({
+    email: '',
+    password: '',
+    confirmPassword: '',
+    nickname: ''
+  });
+  const [loginData, setLoginData] = useState({
+    email: '',
+    password: ''
+  });
+  const [nicknameAvailable, setNicknameAvailable] = useState(null);
   const [currentView, setCurrentView] = useState('menu');
   const [board, setBoard] = useState(getInitialBoard());
   const [selectedSquare, setSelectedSquare] = useState(null);
@@ -41,8 +56,56 @@ function App() {
     draws: 0
   });
   
+  // Nuevos estados para funcionalidades avanzadas
+  const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
+  const [showTournamentModal, setShowTournamentModal] = useState(false);
+  const [roomConfig, setRoomConfig] = useState({
+    gameMode: 'classical',
+    timeControl: { minutes: 10, increment: 0 },
+    scheduledDate: '',
+    isPrivate: false,
+    allowSpectators: true
+  });
+  const [tournamentConfig, setTournamentConfig] = useState({
+    name: '',
+    gameMode: 'classical',
+    timeControl: { minutes: 10, increment: 0 },
+    maxPlayers: 8,
+    startDate: '',
+    rounds: 'single-elimination'
+  });
+  const [availableRooms, setAvailableRooms] = useState([]);
+  const [tournaments, setTournaments] = useState([]);
+  const [currentTournament, setCurrentTournament] = useState(null);
+  
   const timerRef = useRef(null);
   const chatRef = useRef(null);
+
+  // Check authentication status on component mount
+  useEffect(() => {
+    const checkAuthStatus = async () => {
+      try {
+        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+        const response = await fetch(`${backendUrl}/auth/user`, {
+          credentials: 'include'
+        });
+        
+        if (response.ok) {
+          const userData = await response.json();
+          setUser(userData);
+          setUsername(userData.nickname);
+          setIsLoggedIn(true);
+          setMessage(`¡Bienvenido de vuelta, ${userData.nickname}! 🎉`);
+        }
+      } catch (error) {
+        console.log('No authenticated user found');
+      } finally {
+        setIsLoadingAuth(false);
+      }
+    };
+
+    checkAuthStatus();
+  }, []);
 
   // Cronómetro
   useEffect(() => {
@@ -87,12 +150,20 @@ function App() {
   // Socket.io setup
   useEffect(() => {
     if (isLoggedIn) {
-      const newSocket = io();
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const newSocket = io(backendUrl);
       setSocket(newSocket);
 
       newSocket.on('connect', () => {
         console.log('Conectado al servidor');
-        newSocket.emit('login', username);
+        const userData = user ? {
+          username: user.nickname,
+          displayName: user.nickname,
+          email: user.email,
+          provider: user.provider,
+          id: user.id
+        } : { username };
+        newSocket.emit('login', userData);
         setMessage('¡Conectado al servidor! 🚀');
       });
 
@@ -101,10 +172,52 @@ function App() {
         playSound('login');
       });
 
-      newSocket.on('roomCreated', ({ roomId }) => {
+      newSocket.on('roomCreated', ({ roomId, roomConfig }) => {
         setRoomId(roomId);
-        setMessage(`¡Sala creada! 🎉 Código: ${roomId}. Compártelo con tu oponente.`);
+        const modeText = roomConfig.gameMode === 'classical' ? 'Clásico' : 
+                        roomConfig.gameMode === 'blitz' ? 'Blitz' : 
+                        roomConfig.gameMode === 'rapid' ? 'Rápido' : 
+                        roomConfig.gameMode === 'bullet' ? 'Bullet' : 'Personalizado';
+        const timeText = `${roomConfig.timeControl.minutes}+${roomConfig.timeControl.increment}`;
+        setMessage(`¡Sala creada! 🎉 Código: ${roomId}\nModo: ${modeText} (${timeText})\n${roomConfig.scheduledDate ? `Programada: ${new Date(roomConfig.scheduledDate).toLocaleString()}` : 'Compártelo con tu oponente.'}`);
         playSound('room-created');
+        setShowCreateRoomModal(false);
+      });
+      
+      newSocket.on('tournamentCreated', ({ tournamentId, tournament }) => {
+        setMessage(`¡Torneo creado! 🏆 ID: ${tournamentId}\nNombre: ${tournament.name}`);
+        setShowTournamentModal(false);
+        playSound('room-created');
+      });
+      
+      newSocket.on('tournamentJoined', ({ tournamentId }) => {
+        setMessage(`¡Te uniste al torneo! 🎯 ID: ${tournamentId}`);
+        playSound('login');
+      });
+      
+      newSocket.on('tournamentMatch', ({ tournamentId, roomId, opponent, color }) => {
+        setMessage(`¡Emparejamiento de torneo! 🥊\nOponente: ${opponent}\nJuegas con: ${color === 'white' ? 'Blancas' : 'Negras'}\nSala: ${roomId}`);
+        setRoomId(roomId);
+        setCurrentView('online');
+        playSound('game-start');
+      });
+      
+      newSocket.on('roomsList', (rooms) => {
+        setAvailableRooms(rooms);
+      });
+
+      newSocket.on('roomsListUpdated', () => {
+        newSocket.emit('getRoomsList');
+      });
+      
+      newSocket.on('tournamentsList', (tournamentsList) => {
+        setTournaments(tournamentsList);
+      });
+      
+      newSocket.on('scheduledGameStart', ({ roomId, message }) => {
+        setMessage(message);
+        setCurrentView('online');
+        playSound('game-start');
       });
 
       newSocket.on('gameStart', ({ board, currentPlayer }) => {
@@ -396,8 +509,8 @@ function App() {
 
   // IA simple
   function makeAIMove() {
-    // Usar movimientos legales para la IA
-    const allLegalMoves = getAllPossibleMoves(board, currentPlayer);
+    // La IA siempre juega con negras
+    const allLegalMoves = getAllPossibleMoves(board, 'black');
     
     if (allLegalMoves.length === 0) return;
     
@@ -444,10 +557,9 @@ function App() {
       // Capturar pieza si existe
       const capturedPiece = board[toRow][toCol];
       if (capturedPiece) {
-        const color = currentPlayer === 'white' ? 'white' : 'black';
         setCapturedPieces(prev => ({
           ...prev,
-          [color]: [...prev[color], capturedPiece]
+          black: [...prev.black, capturedPiece]
         }));
         playSound('capture');
       } else {
@@ -461,14 +573,14 @@ function App() {
       setBoard(newBoard);
       
       // Agregar al historial
-      const moveNotation = `${pieces[board[fromRow][fromCol]]} ${String.fromCharCode(97 + fromCol)}${8 - fromRow} → ${String.fromCharCode(97 + toCol)}${8 - toRow}`;
+      const moveNotation = `${pieces[newBoard[toRow][toCol]]} ${String.fromCharCode(97 + fromCol)}${8 - fromRow} → ${String.fromCharCode(97 + toCol)}${8 - toRow}`;
       setMoveHistory(prev => [...prev, moveNotation]);
       setLastMove({ from: [fromRow, fromCol], to: [toRow, toCol] });
       
-      // Cambiar turno
+      // Cambiar turno de vuelta a blancas
       setCurrentPlayer('white');
 
-      // Verificar fin de partida por IA
+      // Verificar fin de partida después del movimiento de IA
       checkGameEnd(newBoard, 'white');
     }, 1000);
   }
@@ -594,14 +706,116 @@ function App() {
     return moves;
   }
 
-  const handleLogin = () => {
-    if (!username.trim()) {
-      alert('Por favor ingresa un nombre de usuario');
+  const handleRegister = async (e) => {
+    e.preventDefault();
+    try {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const response = await fetch(`${backendUrl}/auth/register`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        credentials: 'include',
+        body: JSON.stringify(registerData)
+      });
+      
+      const data = await response.json();
+      
+      if (response.ok) {
+        setUser(data.user);
+        setUsername(data.user.nickname);
+        setIsLoggedIn(true);
+        setShowRegister(false);
+        setMessage(`¡Bienvenido ${data.user.nickname}! 🎉`);
+        setRegisterData({ email: '', password: '', confirmPassword: '', nickname: '' });
+      } else {
+        setMessage(`❌ ${data.error}`);
+      }
+    } catch (error) {
+      console.error('Error registering:', error);
+      setMessage('❌ Error de conexión');
+    }
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    try {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const response = await fetch(`${backendUrl}/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        credentials: 'include',
+        body: JSON.stringify(loginData)
+      });
+      
+      const data = await response.json();
+      
+      if (response.ok) {
+        setUser(data.user);
+        setUsername(data.user.nickname);
+        setIsLoggedIn(true);
+        setShowLogin(false);
+        setMessage(`¡Bienvenido de vuelta ${data.user.nickname}! 🎉`);
+        setLoginData({ email: '', password: '' });
+      } else {
+        setMessage(`❌ ${data.error}`);
+      }
+    } catch (error) {
+      console.error('Error logging in:', error);
+      setMessage('❌ Error de conexión');
+    }
+  };
+
+  const handleGuestLogin = () => {
+    if (username.trim()) {
+      setIsLoggedIn(true);
+      setMessage(`¡Bienvenido ${username}! 🎉`);
+      playSound('login');
+    } else {
+      const guestName = `Invitado${Math.floor(Math.random() * 1000)}`;
+      setUsername(guestName);
+      setIsLoggedIn(true);
+      setMessage(`¡Bienvenido ${guestName}! 🎮`);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      await fetch(`${backendUrl}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include'
+      });
+      setUser(null);
+      setUsername('');
+      setIsLoggedIn(false);
+      setMessage('¡Sesión cerrada correctamente! 👋');
+      
+      // Disconnect socket if connected
+      if (socket) {
+        socket.disconnect();
+        setSocket(null);
+      }
+    } catch (error) {
+      console.error('Error logging out:', error);
+    }
+  };
+
+  const checkNicknameAvailability = async (nickname) => {
+    if (nickname.length < 3) {
+      setNicknameAvailable(null);
       return;
     }
-    setIsLoggedIn(true);
-    playSound('login');
-    setMessage(`¡Bienvenido ${username}! 🎉 Elige tu modo de juego favorito.`);
+    try {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const response = await fetch(`${backendUrl}/auth/check-nickname/${nickname}`);
+      const data = await response.json();
+      setNicknameAvailable(data.available);
+    } catch (error) {
+      console.error('Error checking nickname:', error);
+    }
   };
 
   const handleSquareClick = (row, col) => {
@@ -726,8 +940,61 @@ function App() {
       setMessage('❌ No hay conexión con el servidor. Intenta recargar la página.');
       return;
     }
-    socket.emit('createRoom');
-    setMessage('🚀 Creando sala...');
+    setShowCreateRoomModal(true);
+  };
+
+  const createRoomWithConfig = () => {
+    if (!socket) return;
+    
+    const config = {
+      gameMode: roomConfig.gameMode,
+      timeControl: roomConfig.timeControl,
+      scheduledDate: roomConfig.scheduledDate || null,
+      isPrivate: roomConfig.isPrivate,
+      allowSpectators: roomConfig.allowSpectators
+    };
+    
+    socket.emit('createRoom', config);
+    setShowCreateRoomModal(false);
+    setCurrentView('online');
+    setMessage('🚀 Creando sala con configuración personalizada...');
+  };
+
+  const createTournament = () => {
+    if (!socket) return;
+    
+    socket.emit('createTournament', tournamentConfig);
+    setMessage('🏆 Creando torneo...');
+  };
+
+  const joinTournament = (tournamentId) => {
+    if (!socket) return;
+    socket.emit('joinTournament', tournamentId);
+  };
+
+  const generatePairings = (tournamentId) => {
+    if (!socket) return;
+    socket.emit('generatePairings', tournamentId);
+  };
+
+  const loadAvailableRooms = () => {
+    if (!socket) return;
+    socket.emit('getRoomsList');
+  };
+
+  const loadTournaments = () => {
+    if (!socket) return;
+    socket.emit('getTournamentsList');
+  };
+
+  const getTimeControlPresets = () => {
+    return {
+      bullet: { minutes: 1, increment: 0, name: 'Bullet (1+0)' },
+      blitz: { minutes: 3, increment: 2, name: 'Blitz (3+2)' },
+      rapid: { minutes: 10, increment: 0, name: 'Rápido (10+0)' },
+      classical: { minutes: 30, increment: 0, name: 'Clásico (30+0)' },
+      custom: { minutes: 10, increment: 0, name: 'Personalizado' }
+    };
   };
 
   const joinRoom = () => {
@@ -833,6 +1100,17 @@ function App() {
     );
   };
 
+  if (isLoadingAuth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="glass-effect p-8 rounded-3xl shadow-2xl max-w-md w-full text-center">
+          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-white mx-auto mb-4"></div>
+          <p className="text-white text-lg">Verificando autenticación...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!isLoggedIn) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden">
@@ -868,28 +1146,194 @@ function App() {
           </div>
           
           <div className="space-y-6">
+            <button
+              onClick={() => setShowRegister(true)}
+              className="w-full p-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-lg font-bold shadow-lg transition-all duration-300"
+            >
+              📝 CREAR CUENTA NUEVA
+            </button>
+            
+            <button
+              onClick={() => setShowLogin(true)}
+              className="w-full p-4 bg-green-600 hover:bg-green-700 text-white rounded-xl text-lg font-bold shadow-lg transition-all duration-300"
+            >
+              🔑 INICIAR SESIÓN
+            </button>
+            
+            <div className="relative">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-white/30"></div>
+              </div>
+              <div className="relative flex justify-center text-sm">
+                <span className="px-2 bg-transparent text-white/70">o continúa como invitado</span>
+              </div>
+            </div>
+            
             <input
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="✨ Tu nombre de maestro"
               className="w-full p-4 bg-white/10 border-2 border-white/30 rounded-xl focus:outline-none focus:ring-4 focus:ring-purple-500 focus:border-transparent text-lg text-white placeholder-white/70 backdrop-blur-md"
-              onKeyPress={(e) => e.key === 'Enter' && handleLogin()}
+              onKeyPress={(e) => e.key === 'Enter' && handleGuestLogin()}
             />
             <button
-              onClick={handleLogin}
+              onClick={handleGuestLogin}
               className="hologram-button w-full p-4 rounded-xl text-lg font-bold shadow-lg"
             >
-              🎯 COMENZAR AVENTURA
+              🎯 JUGAR COMO INVITADO
             </button>
           </div>
           
-          <div className="mt-8 p-4 bg-gradient-to-r from-yellow-400/20 to-orange-400/20 rounded-xl border border-yellow-400/30 backdrop-blur-sm">
-            <p className="text-yellow-100 text-sm">
-              <strong>⚡ Características:</strong> IA con 3 niveles, cronómetros, efectos de sonido, temas visuales, chat en tiempo real y mucho más!
+          <div className="mt-8 p-4 bg-gradient-to-r from-blue-400/20 to-green-400/20 rounded-xl border border-blue-400/30 backdrop-blur-sm">
+            <p className="text-blue-100 text-sm">
+              <strong>⚡ Con cuenta:</strong> Guarda tu progreso, juega mundialmente, accede desde cualquier dispositivo y compite en rankings globales!
             </p>
           </div>
         </div>
+
+        {/* Register Modal */}
+        {showRegister && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full mx-4">
+              <h3 className="text-2xl font-bold mb-6 text-center text-gray-800">Crear Cuenta Nueva</h3>
+              
+              <form onSubmit={handleRegister} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={registerData.email}
+                    onChange={(e) => setRegisterData({...registerData, email: e.target.value})}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    required
+                  />
+                </div>
+                
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Nickname</label>
+                  <input
+                    type="text"
+                    value={registerData.nickname}
+                    onChange={(e) => {
+                      setRegisterData({...registerData, nickname: e.target.value});
+                      checkNicknameAvailability(e.target.value);
+                    }}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    minLength="3"
+                    required
+                  />
+                  {nicknameAvailable === false && (
+                    <p className="text-red-500 text-sm mt-1">❌ Este nickname ya está en uso</p>
+                  )}
+                  {nicknameAvailable === true && (
+                    <p className="text-green-500 text-sm mt-1">✅ Nickname disponible</p>
+                  )}
+                </div>
+                
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
+                  <input
+                    type="password"
+                    value={registerData.password}
+                    onChange={(e) => setRegisterData({...registerData, password: e.target.value})}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    minLength="6"
+                    required
+                  />
+                </div>
+                
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Confirmar Contraseña</label>
+                  <input
+                    type="password"
+                    value={registerData.confirmPassword}
+                    onChange={(e) => setRegisterData({...registerData, confirmPassword: e.target.value})}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    minLength="6"
+                    required
+                  />
+                  {registerData.password && registerData.confirmPassword && registerData.password !== registerData.confirmPassword && (
+                    <p className="text-red-500 text-sm mt-1">❌ Las contraseñas no coinciden</p>
+                  )}
+                </div>
+                
+                <div className="flex space-x-3 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowRegister(false);
+                      setRegisterData({ email: '', password: '', confirmPassword: '', nickname: '' });
+                      setNicknameAvailable(null);
+                    }}
+                    className="flex-1 bg-gray-500 text-white px-4 py-3 rounded-lg hover:bg-gray-600 transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!nicknameAvailable || registerData.password !== registerData.confirmPassword}
+                    className="flex-1 bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
+                  >
+                    Crear Cuenta
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Login Modal */}
+        {showLogin && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full mx-4">
+              <h3 className="text-2xl font-bold mb-6 text-center text-gray-800">Iniciar Sesión</h3>
+              
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={loginData.email}
+                    onChange={(e) => setLoginData({...loginData, email: e.target.value})}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                    required
+                  />
+                </div>
+                
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
+                  <input
+                    type="password"
+                    value={loginData.password}
+                    onChange={(e) => setLoginData({...loginData, password: e.target.value})}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                    required
+                  />
+                </div>
+                
+                <div className="flex space-x-3 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLogin(false);
+                      setLoginData({ email: '', password: '' });
+                    }}
+                    className="flex-1 bg-gray-500 text-white px-4 py-3 rounded-lg hover:bg-gray-600 transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 bg-green-600 text-white px-4 py-3 rounded-lg hover:bg-green-700 transition-colors"
+                  >
+                    Iniciar Sesión
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -923,8 +1367,15 @@ function App() {
               <div className="text-white text-sm">
                 🏆 {gameStats.wins}W-{gameStats.losses}L-{gameStats.draws}D
               </div>
+              {user && user.photo && (
+                <img 
+                  src={user.photo} 
+                  alt="Profile" 
+                  className="w-8 h-8 rounded-full border-2 border-white/30"
+                />
+              )}
               <button
-                onClick={() => setIsLoggedIn(false)}
+                onClick={handleLogout}
                 className="bg-red-500/80 backdrop-blur text-white px-4 py-2 rounded-lg hover:bg-red-600 transition duration-200"
               >
                 🚪 Salir
@@ -981,6 +1432,284 @@ function App() {
             >
               ✅ Aplicar
             </button>
+          </div>
+        </div>
+        )}
+
+      {/* Modal de Crear Sala Avanzada */}
+      {showCreateRoomModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="glass-effect p-6 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-2xl font-bold text-white mb-6">🌐 Crear Sala Personalizada</h3>
+            
+            <div className="space-y-6">
+              {/* Modo de Juego */}
+              <div>
+                <label className="text-white text-sm mb-2 block">🎮 Modo de Juego</label>
+                <select 
+                  value={roomConfig.gameMode} 
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    const presets = getTimeControlPresets();
+                    setRoomConfig(prev => ({
+                      ...prev,
+                      gameMode: mode,
+                      timeControl: presets[mode] || prev.timeControl
+                    }));
+                  }}
+                  className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-purple-500"
+                >
+                  <option value="bullet">⚡ Bullet (1+0)</option>
+                  <option value="blitz">🔥 Blitz (3+2)</option>
+                  <option value="rapid">⏰ Rápido (10+0)</option>
+                  <option value="classical">🏛️ Clásico (30+0)</option>
+                  <option value="custom">⚙️ Personalizado</option>
+                </select>
+              </div>
+
+              {/* Control de Tiempo */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-white text-sm mb-2 block">⏱️ Minutos</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="180"
+                    value={roomConfig.timeControl.minutes}
+                    onChange={(e) => setRoomConfig(prev => ({
+                      ...prev,
+                      timeControl: { ...prev.timeControl, minutes: parseInt(e.target.value) || 10 }
+                    }))}
+                    className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-purple-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-white text-sm mb-2 block">⏰ Incremento (seg)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={roomConfig.timeControl.increment}
+                    onChange={(e) => setRoomConfig(prev => ({
+                      ...prev,
+                      timeControl: { ...prev.timeControl, increment: parseInt(e.target.value) || 0 }
+                    }))}
+                    className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-purple-500"
+                  />
+                </div>
+              </div>
+
+              {/* Fecha Programada */}
+              <div>
+                <label className="text-white text-sm mb-2 block">📅 Fecha Programada (Opcional)</label>
+                <input
+                  type="datetime-local"
+                  value={roomConfig.scheduledDate}
+                  onChange={(e) => setRoomConfig(prev => ({ ...prev, scheduledDate: e.target.value }))}
+                  className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-purple-500"
+                />
+                <p className="text-gray-400 text-xs mt-1">Si no se especifica, la partida comenzará inmediatamente</p>
+              </div>
+
+              {/* Opciones Adicionales */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-white">🔒 Sala Privada</label>
+                  <button 
+                    onClick={() => setRoomConfig(prev => ({ ...prev, isPrivate: !prev.isPrivate }))}
+                    className={`px-4 py-2 rounded-lg ${roomConfig.isPrivate ? 'bg-red-500' : 'bg-green-500'} text-white transition-colors`}
+                  >
+                    {roomConfig.isPrivate ? 'Privada' : 'Pública'}
+                  </button>
+                </div>
+                
+                <div className="flex items-center justify-between">
+                  <label className="text-white">👥 Permitir Espectadores</label>
+                  <button 
+                    onClick={() => setRoomConfig(prev => ({ ...prev, allowSpectators: !prev.allowSpectators }))}
+                    className={`px-4 py-2 rounded-lg ${roomConfig.allowSpectators ? 'bg-green-500' : 'bg-red-500'} text-white transition-colors`}
+                  >
+                    {roomConfig.allowSpectators ? 'Sí' : 'No'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Vista Previa */}
+              <div className="bg-white/5 p-4 rounded-lg border border-white/20">
+                <h4 className="text-white font-semibold mb-2">📋 Resumen de la Sala</h4>
+                <div className="text-sm text-gray-300 space-y-1">
+                  <div>🎮 Modo: {roomConfig.gameMode === 'bullet' ? 'Bullet' : roomConfig.gameMode === 'blitz' ? 'Blitz' : roomConfig.gameMode === 'rapid' ? 'Rápido' : roomConfig.gameMode === 'classical' ? 'Clásico' : 'Personalizado'}</div>
+                  <div>⏱️ Tiempo: {roomConfig.timeControl.minutes}+{roomConfig.timeControl.increment}</div>
+                  <div>🔒 Privacidad: {roomConfig.isPrivate ? 'Privada' : 'Pública'}</div>
+                  <div>👥 Espectadores: {roomConfig.allowSpectators ? 'Permitidos' : 'No permitidos'}</div>
+                  {roomConfig.scheduledDate && <div>📅 Programada: {new Date(roomConfig.scheduledDate).toLocaleString()}</div>}
+                </div>
+              </div>
+            </div>
+            
+            <div className="flex gap-3 mt-6">
+              <button 
+                onClick={() => setShowCreateRoomModal(false)}
+                className="flex-1 bg-gray-500/80 backdrop-blur text-white p-3 rounded-lg hover:bg-gray-600 transition duration-200"
+              >
+                ❌ Cancelar
+              </button>
+              <button 
+                onClick={createRoomWithConfig}
+                className="flex-1 hologram-button p-3 rounded-lg"
+              >
+                🚀 Crear Sala
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Crear Torneo */}
+      {showTournamentModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="glass-effect p-6 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-2xl font-bold text-white mb-6">🏆 Crear Torneo</h3>
+            
+            <div className="space-y-6">
+              {/* Nombre del Torneo */}
+              <div>
+                <label className="text-white text-sm mb-2 block">📝 Nombre del Torneo</label>
+                <input
+                  type="text"
+                  value={tournamentConfig.name}
+                  onChange={(e) => setTournamentConfig(prev => ({ ...prev, name: e.target.value }))}
+                  placeholder="Ej: Torneo Relámpago de Viernes"
+                  className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500 placeholder-white/50"
+                />
+              </div>
+
+              {/* Modo de Juego */}
+              <div>
+                <label className="text-white text-sm mb-2 block">🎮 Modo de Juego</label>
+                <select 
+                  value={tournamentConfig.gameMode} 
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    const presets = getTimeControlPresets();
+                    setTournamentConfig(prev => ({
+                      ...prev,
+                      gameMode: mode,
+                      timeControl: presets[mode] || prev.timeControl
+                    }));
+                  }}
+                  className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500"
+                >
+                  <option value="bullet">⚡ Bullet (1+0)</option>
+                  <option value="blitz">🔥 Blitz (3+2)</option>
+                  <option value="rapid">⏰ Rápido (10+0)</option>
+                  <option value="classical">🏛️ Clásico (30+0)</option>
+                  <option value="custom">⚙️ Personalizado</option>
+                </select>
+              </div>
+
+              {/* Control de Tiempo */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-white text-sm mb-2 block">⏱️ Minutos</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="180"
+                    value={tournamentConfig.timeControl.minutes}
+                    onChange={(e) => setTournamentConfig(prev => ({
+                      ...prev,
+                      timeControl: { ...prev.timeControl, minutes: parseInt(e.target.value) || 10 }
+                    }))}
+                    className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-white text-sm mb-2 block">⏰ Incremento (seg)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={tournamentConfig.timeControl.increment}
+                    onChange={(e) => setTournamentConfig(prev => ({
+                      ...prev,
+                      timeControl: { ...prev.timeControl, increment: parseInt(e.target.value) || 0 }
+                    }))}
+                    className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500"
+                  />
+                </div>
+              </div>
+
+              {/* Configuración del Torneo */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-white text-sm mb-2 block">👥 Máx. Jugadores</label>
+                  <select 
+                    value={tournamentConfig.maxPlayers} 
+                    onChange={(e) => setTournamentConfig(prev => ({ ...prev, maxPlayers: parseInt(e.target.value) }))}
+                    className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500"
+                  >
+                    <option value={4}>4 Jugadores</option>
+                    <option value={8}>8 Jugadores</option>
+                    <option value={16}>16 Jugadores</option>
+                    <option value={32}>32 Jugadores</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-white text-sm mb-2 block">🏁 Formato</label>
+                  <select 
+                    value={tournamentConfig.rounds} 
+                    onChange={(e) => setTournamentConfig(prev => ({ ...prev, rounds: e.target.value }))}
+                    className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500"
+                  >
+                    <option value="single-elimination">🏆 Eliminación</option>
+                    <option value="round-robin">🔄 Round Robin</option>
+                    <option value="swiss">🇨🇭 Sistema Suizo</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Fecha de Inicio */}
+              <div>
+                <label className="text-white text-sm mb-2 block">📅 Fecha de Inicio (Opcional)</label>
+                <input
+                  type="datetime-local"
+                  value={tournamentConfig.startDate}
+                  onChange={(e) => setTournamentConfig(prev => ({ ...prev, startDate: e.target.value }))}
+                  className="w-full p-3 rounded-lg bg-white/10 text-white border border-white/30 focus:border-yellow-500"
+                />
+                <p className="text-gray-400 text-xs mt-1">Si no se especifica, comenzará cuando se llene</p>
+              </div>
+
+              {/* Vista Previa */}
+              <div className="bg-white/5 p-4 rounded-lg border border-white/20">
+                <h4 className="text-white font-semibold mb-2">📋 Resumen del Torneo</h4>
+                <div className="text-sm text-gray-300 space-y-1">
+                  <div>📝 Nombre: {tournamentConfig.name || 'Sin nombre'}</div>
+                  <div>🎮 Modo: {tournamentConfig.gameMode === 'bullet' ? 'Bullet' : tournamentConfig.gameMode === 'blitz' ? 'Blitz' : tournamentConfig.gameMode === 'rapid' ? 'Rápido' : tournamentConfig.gameMode === 'classical' ? 'Clásico' : 'Personalizado'}</div>
+                  <div>⏱️ Tiempo: {tournamentConfig.timeControl.minutes}+{tournamentConfig.timeControl.increment}</div>
+                  <div>👥 Jugadores: {tournamentConfig.maxPlayers}</div>
+                  <div>🏁 Formato: {tournamentConfig.rounds === 'single-elimination' ? 'Eliminación' : tournamentConfig.rounds === 'round-robin' ? 'Round Robin' : 'Sistema Suizo'}</div>
+                  {tournamentConfig.startDate && <div>📅 Inicio: {new Date(tournamentConfig.startDate).toLocaleString()}</div>}
+                </div>
+              </div>
+            </div>
+            
+            <div className="flex gap-3 mt-6">
+              <button 
+                onClick={() => setShowTournamentModal(false)}
+                className="flex-1 bg-gray-500/80 backdrop-blur text-white p-3 rounded-lg hover:bg-gray-600 transition duration-200"
+              >
+                ❌ Cancelar
+              </button>
+              <button 
+                onClick={createTournament}
+                disabled={!tournamentConfig.name.trim()}
+                className="flex-1 hologram-button p-3 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                🏆 Crear Torneo
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1050,7 +1779,7 @@ function App() {
               <div className="text-5xl mb-4 group-hover:animate-bounce">🌐</div>
               <h3 className="text-xl font-bold mb-3 text-white">Crear Sala</h3>
               <p className="text-gray-300 text-sm leading-relaxed">
-                Crea sala online y obtén código para compartir.
+                Crea sala personalizada con modos, tiempos y fechas.
               </p>
             </div>
 
@@ -1063,6 +1792,42 @@ function App() {
               <h3 className="text-xl font-bold mb-3 text-white">Unirse a Sala</h3>
               <p className="text-gray-300 text-sm leading-relaxed">
                 ¿Tienes código de sala? Únete inmediatamente.
+              </p>
+            </div>
+
+            {/* Salas Disponibles */}
+            <div
+              onClick={() => { loadAvailableRooms(); setCurrentView('rooms'); }}
+              className="group glass-effect p-6 rounded-2xl shadow-xl hover:shadow-2xl cursor-pointer transition-all duration-300 hover:-translate-y-2 border-2 border-transparent hover:border-green-500 floating-card"
+            >
+              <div className="text-5xl mb-4 group-hover:animate-bounce">🏠</div>
+              <h3 className="text-xl font-bold mb-3 text-white">Salas Disponibles</h3>
+              <p className="text-gray-300 text-sm leading-relaxed">
+                Explora salas públicas y únete a partidas activas.
+              </p>
+            </div>
+
+            {/* Crear Torneo */}
+            <div
+              onClick={() => setShowTournamentModal(true)}
+              className="group glass-effect p-6 rounded-2xl shadow-xl hover:shadow-2xl cursor-pointer transition-all duration-300 hover:-translate-y-2 border-2 border-transparent hover:border-yellow-500 floating-card"
+            >
+              <div className="text-5xl mb-4 group-hover:animate-bounce">🏆</div>
+              <h3 className="text-xl font-bold mb-3 text-white">Crear Torneo</h3>
+              <p className="text-gray-300 text-sm leading-relaxed">
+                Organiza torneos con emparejamientos automáticos.
+              </p>
+            </div>
+
+            {/* Torneos */}
+            <div
+              onClick={() => { loadTournaments(); setCurrentView('tournaments'); }}
+              className="group glass-effect p-6 rounded-2xl shadow-xl hover:shadow-2xl cursor-pointer transition-all duration-300 hover:-translate-y-2 border-2 border-transparent hover:border-orange-500 floating-card"
+            >
+              <div className="text-5xl mb-4 group-hover:animate-bounce">🎯</div>
+              <h3 className="text-xl font-bold mb-3 text-white">Torneos</h3>
+              <p className="text-gray-300 text-sm leading-relaxed">
+                Únete a torneos activos y compite por el primer lugar.
               </p>
             </div>
 
