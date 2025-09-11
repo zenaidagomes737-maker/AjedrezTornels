@@ -154,3 +154,4 @@ Si encuentras algún problema o tienes sugerencias, por favor abre un issue en e
 ---
 
 ¡Disfruta jugando ajedrez online! ♟️
+"# AjedrezOnlinePrix."  
