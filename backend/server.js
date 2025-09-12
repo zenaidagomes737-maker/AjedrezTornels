@@ -12,7 +12,14 @@ const app = express();
 const server = http.createServer(app);
 
 // Configure CORS for dev/prod: allow localhost, 127.0.0.1 and LAN IPs on 5001
-const defaultFrontend = process.env.FRONTEND_URL || "http://localhost:5001";
+// On Render, FRONTEND_URL may be provided as a host (no scheme). Normalize to https://host
+const normalizeOrigin = (val) => {
+  if (!val) return null;
+  if (/^https?:\/\//i.test(val)) return val;
+  return `https://${val}`;
+};
+
+const defaultFrontend = normalizeOrigin(process.env.FRONTEND_URL) || "http://localhost:5001";
 const allowedOrigins = [
   defaultFrontend,
   "http://localhost:5001",

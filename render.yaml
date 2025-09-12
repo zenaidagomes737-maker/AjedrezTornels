@@ -17,7 +17,7 @@ services:
         fromService:
           type: web
           name: ajedrez-frontend
-          property: url
+          property: host
 
   # Frontend Service  
   - type: web
@@ -31,4 +31,4 @@ services:
         fromService:
           type: web
           name: ajedrez-backend
-          property: url
+          property: host

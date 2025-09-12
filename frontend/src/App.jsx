@@ -3,7 +3,11 @@ import io from 'socket.io-client';
 import AuthModals from './components/AuthModals';
 
 // Backend base URL configurable via Vite env
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+// If Render provides only host (e.g., example.onrender.com), prepend https://
+const rawBackend = import.meta.env.VITE_BACKEND_URL;
+const BACKEND_URL = rawBackend
+  ? (/^https?:\/\//i.test(rawBackend) ? rawBackend : `https://${rawBackend}`)
+  : 'http://localhost:5000';
 
 const pieces = {
   'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚', 'p': '♟',
