@@ -11,10 +11,26 @@ require('dotenv').config();
 const app = express();
 const server = http.createServer(app);
 
-// Configure CORS for production
+// Configure CORS for dev/prod: allow localhost, 127.0.0.1 and LAN IPs on 5001
+const defaultFrontend = process.env.FRONTEND_URL || "http://localhost:5001";
+const allowedOrigins = [
+  defaultFrontend,
+  "http://localhost:5001",
+  "http://127.0.0.1:5001"
+];
+
 const corsOptions = {
-  origin: process.env.FRONTEND_URL || "http://localhost:5001",
-  methods: ["GET", "POST"],
+  origin: function (origin, callback) {
+    // Allow non-browser requests (like curl) where origin is undefined
+    if (!origin) return callback(null, true);
+    const isAllowedExplicit = allowedOrigins.includes(origin);
+    const isAllowedLan = /^http:\/\/192\.168\.[0-9.]+:5001$/.test(origin) || /^http:\/\/10\.[0-9.]+:5001$/.test(origin) || /^http:\/\/172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9.]+:5001$/.test(origin);
+    if (isAllowedExplicit || isAllowedLan) {
+      return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
+  },
+  methods: ["GET", "POST", "OPTIONS"],
   credentials: true
 };
 
@@ -29,13 +45,17 @@ app.use(cors(corsOptions));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '../frontend/dist')));
 
-// Session configuration
+// Trust proxy for secure cookies behind proxies (Render/Heroku/etc.)
+app.set('trust proxy', 1);
+
+// Session configuration (allow cross-site cookies in production)
 app.use(session({
   secret: process.env.SESSION_SECRET || 'your-secret-key',
   resave: false,
   saveUninitialized: false,
   cookie: {
     secure: process.env.NODE_ENV === 'production',
+    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
     maxAge: 24 * 60 * 60 * 1000 // 24 hours
   }
 }));

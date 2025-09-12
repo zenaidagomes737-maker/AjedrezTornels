@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import io from 'socket.io-client';
+import AuthModals from './components/AuthModals';
+
+// Backend base URL configurable via Vite env
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
 
 const pieces = {
   'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚', 'p': '♟',
@@ -85,9 +89,12 @@ function App() {
   useEffect(() => {
     const checkAuthStatus = async () => {
       try {
-        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-        const response = await fetch(`${backendUrl}/auth/user`, {
-          credentials: 'include'
+        const response = await fetch(`${BACKEND_URL}/auth/user`, {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json'
+          }
         });
         
         if (response.ok) {
@@ -96,9 +103,12 @@ function App() {
           setUsername(userData.nickname);
           setIsLoggedIn(true);
           setMessage(`¡Bienvenido de vuelta, ${userData.nickname}! 🎉`);
+        } else {
+          throw new Error('No hay sesión activa');
         }
       } catch (error) {
-        console.log('No authenticated user found');
+        console.log('No se encontró usuario autenticado:', error.message);
+        setIsLoggedIn(false);
       } finally {
         setIsLoadingAuth(false);
       }
@@ -150,8 +160,9 @@ function App() {
   // Socket.io setup
   useEffect(() => {
     if (isLoggedIn) {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-      const newSocket = io(backendUrl);
+      const newSocket = io(BACKEND_URL, {
+        transports: ['websocket', 'polling']
+      });
       setSocket(newSocket);
 
       newSocket.on('connect', () => {
@@ -203,15 +214,29 @@ function App() {
       });
       
       newSocket.on('roomsList', (rooms) => {
+        console.log('Received rooms list:', rooms);
         setAvailableRooms(rooms);
       });
 
       newSocket.on('roomsListUpdated', () => {
+        console.log('Rooms list updated, requesting new list');
         newSocket.emit('getRoomsList');
       });
       
       newSocket.on('tournamentsList', (tournamentsList) => {
+        console.log('Received tournaments list:', tournamentsList);
         setTournaments(tournamentsList);
+      });
+      
+      newSocket.on('tournamentList', (tournamentsList) => {
+        console.log('Received tournament list (alternative event):', tournamentsList);
+        setTournaments(tournamentsList);
+      });
+      
+      newSocket.on('tournamentUpdated', ({ tournamentId, tournament }) => {
+        console.log('Tournament updated:', tournamentId, tournament);
+        // Refresh tournaments list
+        newSocket.emit('getTournamentsList');
       });
       
       newSocket.on('scheduledGameStart', ({ roomId, message }) => {
@@ -709,8 +734,7 @@ function App() {
   const handleRegister = async (e) => {
     e.preventDefault();
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-      const response = await fetch(`${backendUrl}/auth/register`, {
+      const response = await fetch(`${BACKEND_URL}/auth/register`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -721,50 +745,64 @@ function App() {
       
       const data = await response.json();
       
-      if (response.ok) {
+      if (response.ok && data && data.user) {
         setUser(data.user);
         setUsername(data.user.nickname);
         setIsLoggedIn(true);
         setShowRegister(false);
         setMessage(`¡Bienvenido ${data.user.nickname}! 🎉`);
         setRegisterData({ email: '', password: '', confirmPassword: '', nickname: '' });
+        playSound('login');
+        
+        // Recargar la página para asegurar que todo se actualice correctamente
+        window.location.reload();
       } else {
-        setMessage(`❌ ${data.error}`);
+        throw new Error((data && (data.error || data.message)) || 'Error al crear cuenta');
       }
     } catch (error) {
-      console.error('Error registering:', error);
-      setMessage('❌ Error de conexión');
+      console.error('Error en registro:', error);
+      setMessage(`❌ ${error.message || 'Error al conectar con el servidor'}`);
+      playSound('error');
     }
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    setMessage('Iniciando sesión...');
+    
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-      const response = await fetch(`${backendUrl}/auth/login`, {
+      const response = await fetch(`${BACKEND_URL}/auth/login`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
         },
         credentials: 'include',
-        body: JSON.stringify(loginData)
+        body: JSON.stringify({
+          email: loginData.email,
+          password: loginData.password,
+        }),
       });
-      
+
       const data = await response.json();
       
-      if (response.ok) {
+      if (response.ok && data && data.user) {
         setUser(data.user);
         setUsername(data.user.nickname);
         setIsLoggedIn(true);
         setShowLogin(false);
-        setMessage(`¡Bienvenido de vuelta ${data.user.nickname}! 🎉`);
         setLoginData({ email: '', password: '' });
+        setMessage(`¡Bienvenido de nuevo, ${data.user.nickname}! 🎉`);
+        playSound('login');
+        
+        // Recargar la página para asegurar que todo se actualice correctamente
+        window.location.reload();
       } else {
-        setMessage(`❌ ${data.error}`);
+        throw new Error((data && (data.error || data.message)) || 'Error al iniciar sesión');
       }
     } catch (error) {
-      console.error('Error logging in:', error);
-      setMessage('❌ Error de conexión');
+      console.error('Error en inicio de sesión:', error);
+      setMessage(`❌ ${error.message || 'Error al conectar con el servidor'}`);
+      playSound('error');
     }
   };
 
@@ -783,23 +821,31 @@ function App() {
 
   const handleLogout = async () => {
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-      await fetch(`${backendUrl}/auth/logout`, {
+      const response = await fetch(`${BACKEND_URL}/auth/logout`, {
         method: 'POST',
-        credentials: 'include'
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
       });
-      setUser(null);
-      setUsername('');
-      setIsLoggedIn(false);
-      setMessage('¡Sesión cerrada correctamente! 👋');
       
-      // Disconnect socket if connected
-      if (socket) {
-        socket.disconnect();
-        setSocket(null);
+      if (response.ok) {
+        setUser(null);
+        setUsername('');
+        setIsLoggedIn(false);
+        setCurrentView('menu');
+        setMessage('¡Has cerrado sesión correctamente! Hasta pronto 👋');
+        playSound('logout');
+        
+        // Recargar para limpiar el estado de la aplicación
+        setTimeout(() => window.location.reload(), 1500);
+      } else {
+        throw new Error('Error al cerrar sesión');
       }
     } catch (error) {
-      console.error('Error logging out:', error);
+      console.error('Error al cerrar sesión:', error);
+      setMessage(`❌ ${error.message || 'Error al cerrar sesión'}`);
+      playSound('error');
     }
   };
 
@@ -809,8 +855,7 @@ function App() {
       return;
     }
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-      const response = await fetch(`${backendUrl}/auth/check-nickname/${nickname}`);
+      const response = await fetch(`${BACKEND_URL}/auth/check-nickname/${nickname}`);
       const data = await response.json();
       setNicknameAvailable(data.available);
     } catch (error) {
@@ -961,8 +1006,17 @@ function App() {
   };
 
   const createTournament = () => {
-    if (!socket) return;
+    if (!socket) {
+      setMessage('❌ No hay conexión con el servidor');
+      return;
+    }
     
+    if (!tournamentConfig.name.trim()) {
+      setMessage('❌ El nombre del torneo es requerido');
+      return;
+    }
+    
+    console.log('Creating tournament with config:', tournamentConfig);
     socket.emit('createTournament', tournamentConfig);
     setMessage('🏆 Creando torneo...');
   };
@@ -978,12 +1032,20 @@ function App() {
   };
 
   const loadAvailableRooms = () => {
-    if (!socket) return;
+    if (!socket) {
+      setMessage('❌ No hay conexión con el servidor');
+      return;
+    }
+    console.log('Requesting rooms list...');
     socket.emit('getRoomsList');
   };
 
   const loadTournaments = () => {
-    if (!socket) return;
+    if (!socket) {
+      setMessage('❌ No hay conexión con el servidor');
+      return;
+    }
+    console.log('Requesting tournaments list...');
     socket.emit('getTournamentsList');
   };
 
@@ -1147,15 +1209,23 @@ function App() {
           
           <div className="space-y-6">
             <button
-              onClick={() => setShowRegister(true)}
-              className="w-full p-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-lg font-bold shadow-lg transition-all duration-300"
+              onClick={(e) => {
+                e.preventDefault();
+                console.log('Showing register modal');
+                setShowRegister(true);
+              }}
+              className="w-full p-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-lg font-bold shadow-lg transition-all duration-300 cursor-pointer"
             >
               📝 CREAR CUENTA NUEVA
             </button>
             
             <button
-              onClick={() => setShowLogin(true)}
-              className="w-full p-4 bg-green-600 hover:bg-green-700 text-white rounded-xl text-lg font-bold shadow-lg transition-all duration-300"
+              onClick={(e) => {
+                e.preventDefault();
+                console.log('Showing login modal');
+                setShowLogin(true);
+              }}
+              className="w-full p-4 bg-green-600 hover:bg-green-700 text-white rounded-xl text-lg font-bold shadow-lg transition-all duration-300 cursor-pointer"
             >
               🔑 INICIAR SESIÓN
             </button>
@@ -1192,198 +1262,27 @@ function App() {
           </div>
         </div>
 
-        {/* Register Modal */}
-        {showRegister && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full mx-4">
-              <h3 className="text-2xl font-bold mb-6 text-center text-gray-800">Crear Cuenta Nueva</h3>
-              
-              <form onSubmit={handleRegister} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={registerData.email}
-                    onChange={(e) => setRegisterData({...registerData, email: e.target.value})}
-                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-                
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Nickname</label>
-                  <input
-                    type="text"
-                    value={registerData.nickname}
-                    onChange={(e) => {
-                      setRegisterData({...registerData, nickname: e.target.value});
-                      checkNicknameAvailability(e.target.value);
-                    }}
-                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    minLength="3"
-                    required
-                  />
-                  {nicknameAvailable === false && (
-                    <p className="text-red-500 text-sm mt-1">❌ Este nickname ya está en uso</p>
-                  )}
-                  {nicknameAvailable === true && (
-                    <p className="text-green-500 text-sm mt-1">✅ Nickname disponible</p>
-                  )}
-                </div>
-                
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
-                  <input
-                    type="password"
-                    value={registerData.password}
-                    onChange={(e) => setRegisterData({...registerData, password: e.target.value})}
-                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    minLength="6"
-                    required
-                  />
-                </div>
-                
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Confirmar Contraseña</label>
-                  <input
-                    type="password"
-                    value={registerData.confirmPassword}
-                    onChange={(e) => setRegisterData({...registerData, confirmPassword: e.target.value})}
-                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    minLength="6"
-                    required
-                  />
-                  {registerData.password && registerData.confirmPassword && registerData.password !== registerData.confirmPassword && (
-                    <p className="text-red-500 text-sm mt-1">❌ Las contraseñas no coinciden</p>
-                  )}
-                </div>
-                
-                <div className="flex space-x-3 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowRegister(false);
-                      setRegisterData({ email: '', password: '', confirmPassword: '', nickname: '' });
-                      setNicknameAvailable(null);
-                    }}
-                    className="flex-1 bg-gray-500 text-white px-4 py-3 rounded-lg hover:bg-gray-600 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!nicknameAvailable || registerData.password !== registerData.confirmPassword}
-                    className="flex-1 bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
-                  >
-                    Crear Cuenta
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* Login Modal */}
-        {showLogin && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-            <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full mx-4">
-              <h3 className="text-2xl font-bold mb-6 text-center text-gray-800">Iniciar Sesión</h3>
-              
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={loginData.email}
-                    onChange={(e) => setLoginData({...loginData, email: e.target.value})}
-                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-                
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
-                  <input
-                    type="password"
-                    value={loginData.password}
-                    onChange={(e) => setLoginData({...loginData, password: e.target.value})}
-                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-                
-                <div className="flex space-x-3 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowLogin(false);
-                      setLoginData({ email: '', password: '' });
-                    }}
-                    className="flex-1 bg-gray-500 text-white px-4 py-3 rounded-lg hover:bg-gray-600 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 bg-green-600 text-white px-4 py-3 rounded-lg hover:bg-green-700 transition-colors"
-                  >
-                    Iniciar Sesión
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
+        <AuthModals
+          showLogin={showLogin}
+          setShowLogin={setShowLogin}
+          showRegister={showRegister}
+          setShowRegister={setShowRegister}
+          loginData={loginData}
+          setLoginData={setLoginData}
+          registerData={registerData}
+          setRegisterData={setRegisterData}
+          handleLogin={handleLogin}
+          handleRegister={handleRegister}
+          message={message}
+          nicknameAvailable={nicknameAvailable}
+          checkNicknameAvailability={checkNicknameAvailability}
+        />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen">
-      <nav className="glass-effect border-b-2 border-white/20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center py-4">
-            <div className="flex items-center space-x-4">
-              <h1 className="text-3xl font-bold neon-text">
-                ♟️ Ajedrez Online
-              </h1>
-              {currentView !== 'menu' && (
-                <button
-                  onClick={() => setCurrentView('menu')}
-                  className="hologram-button px-4 py-2 rounded-lg text-sm"
-                >
-                  🏠 Inicio
-                </button>
-              )}
-              <button
-                onClick={() => setShowSettings(!showSettings)}
-                className="hologram-button px-3 py-2 rounded-lg text-sm"
-              >
-                ⚙️
-              </button>
-            </div>
-            <div className="flex items-center space-x-4">
-              <span className="text-white font-semibold">👑 {username}</span>
-              <div className="text-white text-sm">
-                🏆 {gameStats.wins}W-{gameStats.losses}L-{gameStats.draws}D
-              </div>
-              {user && user.photo && (
-                <img 
-                  src={user.photo} 
-                  alt="Profile" 
-                  className="w-8 h-8 rounded-full border-2 border-white/30"
-                />
-              )}
-              <button
-                onClick={handleLogout}
-                className="bg-red-500/80 backdrop-blur text-white px-4 py-2 rounded-lg hover:bg-red-600 transition duration-200"
-              >
-                🚪 Salir
-              </button>
-            </div>
-          </div>
-        </div>
-      </nav>
+    <div className={`min-h-screen bg-gray-900 text-white font-sans theme-${theme}`}>
 
       {/* Panel de configuraciones */}
       {showSettings && (
@@ -1869,7 +1768,7 @@ function App() {
                     <div className="text-white text-sm">⚫ Negras</div>
                     <div className="digital-clock text-lg">{formatTime(timeLeft.black)}</div>
                   </div>
-                  <div className={`p-3 rounded-lg ${currentPlayer === 'white' ? 'bg-gray-100 text-gray-800' : 'bg-gray-400'}`}>
+                  <div className={`p-3 rounded-lg ${currentPlayer === 'white' ? 'bg-white text-gray-800' : 'bg-gray-400'}`}>
                     <div className="text-sm">⚪ Blancas</div>
                     <div className={`digital-clock text-lg ${currentPlayer === 'white' ? 'text-gray-800' : ''}`}>
                       {formatTime(timeLeft.white)}
@@ -2037,6 +1936,188 @@ function App() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Vista de Salas Disponibles */}
+        {currentView === 'rooms' && (
+          <div className="space-y-6">
+            <div className="flex justify-between items-center">
+              <h2 className="text-3xl font-bold text-white">🏠 Salas Disponibles</h2>
+              <button
+                onClick={loadAvailableRooms}
+                className="hologram-button px-4 py-2 rounded-lg"
+              >
+                🔄 Actualizar
+              </button>
+            </div>
+
+            {availableRooms.length === 0 ? (
+              <div className="glass-effect p-8 rounded-2xl text-center">
+                <div className="text-6xl mb-4">🏠</div>
+                <h3 className="text-xl font-bold text-white mb-2">No hay salas disponibles</h3>
+                <p className="text-gray-300 mb-4">Sé el primero en crear una sala para jugar</p>
+                <button
+                  onClick={createRoom}
+                  className="hologram-button px-6 py-3 rounded-lg"
+                >
+                  🚀 Crear Primera Sala
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {availableRooms.map((room) => (
+                  <div key={room.id} className="glass-effect p-6 rounded-xl hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-cyan-500">
+                    <div className="flex justify-between items-start mb-4">
+                      <div>
+                        <h3 className="text-lg font-bold text-white">Sala {room.id}</h3>
+                        <p className="text-gray-300 text-sm">por {room.creatorUsername}</p>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-cyan-400 font-semibold">{room.playersCount}/2</div>
+                        <div className="text-xs text-gray-400">{room.status}</div>
+                      </div>
+                    </div>
+                    
+                    <div className="space-y-2 mb-4">
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Modo:</span>
+                        <span className="text-white">{room.gameMode}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Tiempo:</span>
+                        <span className="text-white">{room.timeControl.minutes}+{room.timeControl.increment}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Creada:</span>
+                        <span className="text-white">{new Date(room.createdAt).toLocaleTimeString()}</span>
+                      </div>
+                    </div>
+                    
+                    <button
+                      onClick={() => {
+                        if (socket) {
+                          socket.emit('joinRoom', room.id);
+                          setRoomId(room.id);
+                          setCurrentView('online');
+                          setMessage(`🤝 Uniéndose a la sala ${room.id}...`);
+                        }
+                      }}
+                      className="w-full hologram-button py-2 rounded-lg"
+                      disabled={room.playersCount >= 2}
+                    >
+                      {room.playersCount >= 2 ? '🔒 Sala Llena' : '🚀 Unirse'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Vista de Torneos */}
+        {currentView === 'tournaments' && (
+          <div className="space-y-6">
+            <div className="flex justify-between items-center">
+              <h2 className="text-3xl font-bold text-white">🏆 Torneos</h2>
+              <div className="flex space-x-3">
+                <button
+                  onClick={loadTournaments}
+                  className="hologram-button px-4 py-2 rounded-lg"
+                >
+                  🔄 Actualizar
+                </button>
+                <button
+                  onClick={() => setShowTournamentModal(true)}
+                  className="hologram-button px-4 py-2 rounded-lg"
+                >
+                  ➕ Crear Torneo
+                </button>
+              </div>
+            </div>
+
+            {tournaments.length === 0 ? (
+              <div className="glass-effect p-8 rounded-2xl text-center">
+                <div className="text-6xl mb-4">🏆</div>
+                <h3 className="text-xl font-bold text-white mb-2">No hay torneos activos</h3>
+                <p className="text-gray-300 mb-4">Crea el primer torneo y compite por la gloria</p>
+                <button
+                  onClick={() => setShowTournamentModal(true)}
+                  className="hologram-button px-6 py-3 rounded-lg"
+                >
+                  🏆 Crear Primer Torneo
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {tournaments.map((tournament) => (
+                  <div key={tournament.id} className="glass-effect p-6 rounded-xl hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-yellow-500">
+                    <div className="flex justify-between items-start mb-4">
+                      <div>
+                        <h3 className="text-lg font-bold text-white">{tournament.name}</h3>
+                        <p className="text-gray-300 text-sm">por {tournament.creatorUsername}</p>
+                      </div>
+                      <div className="text-right">
+                        <div className={`px-2 py-1 rounded text-xs font-semibold ${
+                          tournament.status === 'registration' ? 'bg-green-500 text-white' :
+                          tournament.status === 'in-progress' ? 'bg-yellow-500 text-black' :
+                          'bg-gray-500 text-white'
+                        }`}>
+                          {tournament.status === 'registration' ? 'Inscripción' :
+                           tournament.status === 'in-progress' ? 'En Curso' : 'Finalizado'}
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="space-y-2 mb-4">
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Jugadores:</span>
+                        <span className="text-white">{tournament.playersCount}/{tournament.maxPlayers}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Modo:</span>
+                        <span className="text-white">{tournament.gameMode}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Tiempo:</span>
+                        <span className="text-white">{tournament.timeControl.minutes}+{tournament.timeControl.increment}</span>
+                      </div>
+                      {tournament.startDate && (
+                        <div className="flex justify-between text-sm">
+                          <span className="text-gray-400">Inicio:</span>
+                          <span className="text-white">{new Date(tournament.startDate).toLocaleString()}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-400">Creado:</span>
+                        <span className="text-white">{new Date(tournament.createdAt).toLocaleTimeString()}</span>
+                      </div>
+                    </div>
+                    
+                    <div className="flex space-x-2">
+                      <button
+                        onClick={() => joinTournament(tournament.id)}
+                        className="flex-1 hologram-button py-2 rounded-lg text-sm"
+                        disabled={tournament.status !== 'registration' || tournament.playersCount >= tournament.maxPlayers}
+                      >
+                        {tournament.status !== 'registration' ? '🔒 Cerrado' :
+                         tournament.playersCount >= tournament.maxPlayers ? '🔒 Lleno' : '🎯 Unirse'}
+                      </button>
+                      
+                      {user && tournaments.find(t => t.id === tournament.id && t.creatorUsername === user.nickname) && 
+                       tournament.status === 'registration' && tournament.playersCount >= 2 && (
+                        <button
+                          onClick={() => generatePairings(tournament.id)}
+                          className="hologram-button px-3 py-2 rounded-lg text-sm"
+                        >
+                          🚀 Iniciar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
